@@ -38,18 +38,28 @@
     }
 
     function load(kind) { return idb('readonly', function (s) { return s.get(kind); }); }
+    // 2: norm() learned Arabic. Records without this number were indexed by the old norm,
+    // whose keys for Arabic titles were " " — see the migration in refresh().
+    var NORM_V = 2;
     function save(kind) {
         // The sample catalogue is indexed in memory only: it must never replace the stored index.
         if (Xtream.isDemo()) return Promise.resolve();
-        return idb('readwrite', function (s) { return s.put({ at: stamp[kind], items: data[kind], filter: filterKey(kind) }, kind); });
+        return idb('readwrite', function (s) { return s.put({ at: stamp[kind], items: data[kind], filter: filterKey(kind), norm: NORM_V }, kind); });
     }
 
     // ---------- building ----------
 
     // Lower case, no accents, punctuation as spaces, with a leading space so " word" finds word starts.
+    // Arabic is folded too: harakat and tatweel are dropped, alef/teh marbuta/alef maqsura unified,
+    // and Arabic-Indic digits become 0-9. [^a-z0-9] used to erase every Arabic letter, so Arabic
+    // titles were indexed as " " and Arabic queries matched nothing.
     function norm(s) {
-        return ' ' + String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^a-z0-9]+/g, ' ').trim();
+        var t = String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        t = t.replace(/[\u064b-\u065f\u0670\u0640]/g, '')
+            .replace(/\u0629/g, '\u0647')
+            .replace(/\u0649/g, '\u064a')
+            .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 0x0660); });
+        return ' ' + t.replace(/[^a-z0-9\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]+/g, ' ').trim();
     }
 
     // Adult titles are always indexed (marked) and hidden at search time, so entering the PIN
@@ -296,7 +306,18 @@
         return Promise.all(['live', 'movie', 'series', 'epg'].map(function (kind) {
             if (data[kind].length) return null;
             return load(kind).then(function (rec) {
-                if (rec && rec.filter === filterKey(kind)) { data[kind] = rec.items; stamp[kind] = rec.at; }
+                if (!rec || rec.filter !== filterKey(kind)) return;
+                // A record saved before norm() learned Arabic has keys from the old norm
+                // (Arabic titles were indexed as " "). Rebuild them from the display name once.
+                // Programme descriptions (e.d) were normalised then too and cannot be rebuilt
+                // from what is stored; they come back with the next guide refresh.
+                if (rec.norm !== NORM_V) {
+                    rec.items = rec.items || [];
+                    rec.items.forEach(function (e) { e.k = norm(e.n); });
+                    rec.norm = NORM_V;
+                    idb('readwrite', function (s) { return s.put(rec, kind); });
+                }
+                data[kind] = rec.items; stamp[kind] = rec.at;
             });
         })).then(function () {
             var chain = Promise.resolve();
@@ -342,10 +363,12 @@
         return map;
     }
 
-    // Every word must start a word in the title; channels first (live events), then movies, then series.
+    // Every word must appear in the title — anywhere inside it, not only at a word start (so
+    // "zeera" finds "Al Jazeera" and "جزيرة" finds "الجزيرة"). Channels first (live events),
+    // then movies, then series.
     function find(q, limit) {
         var adult = Lang.showAdult();
-        var words = norm(q).split(' ').filter(Boolean).map(function (w) { return ' ' + w; });
+        var words = norm(q).split(' ').filter(Boolean);
         if (!words.length) return [];
         var out = [];
         var match = function (k) {
