@@ -38,10 +38,13 @@
     }
 
     function load(kind) { return idb('readonly', function (s) { return s.get(kind); }); }
+    // 2: norm() learned Arabic. Records without this number were indexed by the old norm,
+    // whose keys for Arabic titles were " " — see the migration in refresh().
+    var NORM_V = 2;
     function save(kind) {
         // The sample catalogue is indexed in memory only: it must never replace the stored index.
         if (Xtream.isDemo()) return Promise.resolve();
-        return idb('readwrite', function (s) { return s.put({ at: stamp[kind], items: data[kind], filter: filterKey(kind) }, kind); });
+        return idb('readwrite', function (s) { return s.put({ at: stamp[kind], items: data[kind], filter: filterKey(kind), norm: NORM_V }, kind); });
     }
 
     // ---------- building ----------
@@ -303,7 +306,18 @@
         return Promise.all(['live', 'movie', 'series', 'epg'].map(function (kind) {
             if (data[kind].length) return null;
             return load(kind).then(function (rec) {
-                if (rec && rec.filter === filterKey(kind)) { data[kind] = rec.items; stamp[kind] = rec.at; }
+                if (!rec || rec.filter !== filterKey(kind)) return;
+                // A record saved before norm() learned Arabic has keys from the old norm
+                // (Arabic titles were indexed as " "). Rebuild them from the display name once.
+                // Programme descriptions (e.d) were normalised then too and cannot be rebuilt
+                // from what is stored; they come back with the next guide refresh.
+                if (rec.norm !== NORM_V) {
+                    rec.items = rec.items || [];
+                    rec.items.forEach(function (e) { e.k = norm(e.n); });
+                    rec.norm = NORM_V;
+                    idb('readwrite', function (s) { return s.put(rec, kind); });
+                }
+                data[kind] = rec.items; stamp[kind] = rec.at;
             });
         })).then(function () {
             var chain = Promise.resolve();
