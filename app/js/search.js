@@ -47,9 +47,16 @@
     // ---------- building ----------
 
     // Lower case, no accents, punctuation as spaces, with a leading space so " word" finds word starts.
+    // Arabic is folded too: harakat and tatweel are dropped, alef/teh marbuta/alef maqsura unified,
+    // and Arabic-Indic digits become 0-9. [^a-z0-9] used to erase every Arabic letter, so Arabic
+    // titles were indexed as " " and Arabic queries matched nothing.
     function norm(s) {
-        return ' ' + String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^a-z0-9]+/g, ' ').trim();
+        var t = String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        t = t.replace(/[\u064b-\u065f\u0670\u0640]/g, '')
+            .replace(/\u0629/g, '\u0647')
+            .replace(/\u0649/g, '\u064a')
+            .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 0x0660); });
+        return ' ' + t.replace(/[^a-z0-9\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]+/g, ' ').trim();
     }
 
     // Adult titles are always indexed (marked) and hidden at search time, so entering the PIN
@@ -342,10 +349,12 @@
         return map;
     }
 
-    // Every word must start a word in the title; channels first (live events), then movies, then series.
+    // Every word must appear in the title — anywhere inside it, not only at a word start (so
+    // "zeera" finds "Al Jazeera" and "جزيرة" finds "الجزيرة"). Channels first (live events),
+    // then movies, then series.
     function find(q, limit) {
         var adult = Lang.showAdult();
-        var words = norm(q).split(' ').filter(Boolean).map(function (w) { return ' ' + w; });
+        var words = norm(q).split(' ').filter(Boolean);
         if (!words.length) return [];
         var out = [];
         var match = function (k) {
