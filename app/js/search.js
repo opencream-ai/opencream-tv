@@ -380,6 +380,17 @@
                 if (ok && (!list[i].a || adult)) out.push(list[i]);
             }
         });
+        // Nothing found for one long word: compare without spaces, so "onepunch" finds "One Punch".
+        // (The TV keyboard was seen without a space key once, 29.12.2026.)
+        if (!out.length && words.length === 1 && words[0].length > 5) {
+            var w1 = words[0].trim();
+            ['live', 'movie', 'series'].forEach(function (kind) {
+                for (var i = 0; i < data[kind].length && out.length < (limit || 300); i++) {
+                    var e = data[kind][i];
+                    if ((!e.a || adult) && e.k.replace(/ /g, '').indexOf(w1) >= 0) out.push(e);
+                }
+            });
+        }
         return out;
     }
 

@@ -49,3 +49,6 @@ Storage keys are prefixed `calm.`.
   search index, which means hundreds of provider requests.
 - Never change the `v3` part of `filterKey()` in `search.js`: it rebuilds every list.
 - Changing the app id in `config.xml` means a fresh install that wipes the TV's saved settings.
+- Samsung's player (checked on Tizen 8) lists SubRip subtitles inside MKV files but not ASS ones, and
+  it reports no language for them. The `audio` field of the provider's episode info names one track
+  only, often not the one that plays: read the tracks from the player.

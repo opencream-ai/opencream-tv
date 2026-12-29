@@ -405,7 +405,9 @@ svg.line { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: 
 .popt .pnote { font-size: 18px; color: rgba(236, 233, 227, 0.5); }
 .popt.focus { background: var(--focus-bg); color: var(--focus-text); }
 .popt.focus .pnote { color: rgba(21, 20, 18, 0.6); }
-.pnone { position: absolute; right: 40px; bottom: 26px; width: 260px; font-size: 18px; color: rgba(236, 233, 227, 0.45); }
+/* Its own line under both columns; width 0 + min-width 100% keeps long text from widening the menu. */
+.pmenu { flex-wrap: wrap; }
+.pnone { flex: none; width: 0; min-width: 100%; box-sizing: border-box; padding: 6px 18px 4px; font-size: 18px; line-height: 1.4; color: rgba(236, 233, 227, 0.6); }
 
 /* Subtitles: bottom centre, lifted above the banner while it shows. */
 .psubs {
@@ -468,6 +470,7 @@ svg.line { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: 
 .no-flexgap .topbar > * + *, .no-flexgap .row > * + *, .no-flexgap .epg > * + *,
 .no-flexgap .srow .val > * + * { margin-left: 18px; }
 .no-flexgap .dock > * + *, .no-flexgap .pmenu > * + * { margin-left: 8px; }
+.no-flexgap .pmenu > .pnone { margin-left: 0; margin-top: 8px; }
 .no-flexgap .ditem > * + * { margin-top: 16px; }
 .no-flexgap .srow .lbl.app > * + *, .no-flexgap .dmeta > * + * { margin-left: 16px; }
 .no-flexgap .sfield > * + * { margin-left: 22px; }

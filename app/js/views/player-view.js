@@ -5,14 +5,15 @@
    - tracks inside the file (instant switch), from Samsung's player;
    - the same title in another language or in 4K elsewhere in the catalogue, matched by its TMDB id
      through the search index (switching reopens the stream at the same minute).
-   Subtitles are the text tracks inside the file. The chosen language is remembered. */
+   Subtitles are the text tracks inside the file. The chosen language is remembered, per title and
+   as a general preference. Which audio language a title starts in: see applyPreferences(). */
 (function () {
     'use strict';
 
     window.Views = window.Views || {};
 
     var p, el, osdTimer, saveTimer, lastTime = 0, seekTarget = null, seekTimer, failovers = 0;
-    var subTimer, subIndex = -1, menu = null;
+    var subTimer, subIndex = -1, menu = null, told = false;
 
     // ---------- languages ----------
 
@@ -153,27 +154,63 @@
         showOsd();
     }
 
-    // Once playing: pick the remembered audio language and subtitles if this file has them.
+    // What was picked in the menu for this title (film or whole series): { a: audio language,
+    // s: subtitle language, 'off', or '#2' for the third track of a file that names no languages }.
+    // The 60 most recent titles are kept.
+    function choiceKey(id) { return (p.type === 'movie' ? 'm' : 's') + id; }
+    function choice() {
+        var k = choiceKey(selfId());
+        return (Store.get('trackChoice', null) || []).filter(function (c) { return c.k === k; })[0] || {};
+    }
+    function remember(field, value, id) {
+        var k = choiceKey(id || selfId()), list = Store.get('trackChoice', null) || [];
+        var c = list.filter(function (x) { return x.k === k; })[0] || { k: k };
+        c[field] = value;
+        Store.set('trackChoice', [c].concat(list.filter(function (x) { return x.k !== k; })).slice(0, 60));
+    }
+
+    // Once playing: pick the audio language and the subtitles.
+    // Audio, first one the file has: picked for this title, the language the title is listed under
+    // ("FR - ..."), the general preference, a guess from the group name. The general preference used
+    // to come first, so one Spanish film left French series on their English track (29.12.2026).
     function applyPreferences() {
+        if (!p) return;
         var tr = Player.tracks();
         if (tr.audio.length || tr.text.length) {
             Log.info('tracks: audio ' + tr.audio.map(function (a) { return (a.lang || '?') + (a.channels ? '/' + a.channels + 'ch' : '') + (a.current ? '*' : ''); }).join(' ') +
                 ' · subtitles ' + (tr.text.map(function (t) { return t.lang || '?'; }).join(' ') || 'none'));
         }
-        // Remembered language first; otherwise the language of the catalogue entry, because some
-        // files start on another track (an "EN" movie that opens in Telugu, 31.10.2026).
-        var ap = Store.get('audioPref', '') || titleLang();
-        if (ap && tr.audio.length > 1) {
+        var ch = choice(), listed = listedLang();
+        if (tr.audio.length > 1) {
             var cur = tr.audio.filter(function (a) { return a.current; })[0];
-            if (!cur || code(cur.lang) !== ap) {
-                var want = tr.audio.filter(function (a) { return code(a.lang) === ap; })
-                    .sort(function (a, b) { return b.channels - a.channels; })[0]; // prefer 5.1
-                if (want) Player.selectAudio(want.index);
+            var wanted = [ch.a, listed.sure ? listed.lang : '', Store.get('audioPref', ''), listed.lang].filter(Boolean);
+            for (var i = 0; i < wanted.length; i++) {
+                var hits = tr.audio.filter(function (a) { return code(a.lang) === wanted[i]; });
+                if (!hits.length) continue;
+                if (!cur || code(cur.lang) !== wanted[i]) {
+                    hits.sort(function (a, b) { return b.channels - a.channels; }); // prefer 5.1
+                    Player.selectAudio(hits[0].index);
+                }
+                break;
             }
         }
-        var sp = Store.get('subPref', 'off');
-        var sub = sp === 'off' ? null : tr.text.filter(function (t) { return code(t.lang) === sp; })[0];
+
+        var missing = !ch.a && lacksListed(tr);
+        var sp = ch.s || Store.get('subPref', 'off'), sub = null;
+        if (sp.charAt(0) === '#') sub = tr.text[+sp.slice(1)];
+        else if (sp !== 'off') sub = tr.text.filter(function (t) { return code(t.lang) === sp; })[0];
+        // A "FR" title without French audio is usually the original with French subtitles: show them,
+        // unless subtitles were switched off for this title. The TV often reports no language for
+        // them, so a single unnamed track counts too.
+        if (!sub && missing && !ch.s) {
+            sub = tr.text.filter(function (t) { return code(t.lang) === listed.lang; })[0] ||
+                (tr.text.length === 1 && !code(tr.text[0].lang) ? tr.text[0] : null);
+        }
         if (sub) { Player.selectText(sub.index); subIndex = sub.index; } else if (tr.text.length) { Player.selectText(-1); }
+        if (missing && !told) {
+            told = true;
+            UI.toast(missing + (sub ? '. Subtitles are on.' : tr.text.length ? '. Press Down for subtitles.' : ''));
+        }
         if (el) paint();
     }
 
@@ -198,11 +235,28 @@
         return [];
     }
 
-    function titleLang() {
+    // The language this title is listed under. sure: from its own prefix ("FR - ", "4K-EN - ") or a
+    // group like "FRANCE ANIME". English group names ("NETFLIX", "HBO") are only a guess.
+    var PREFIX = { FR: 'fr', QC: 'fr', DE: 'de', EN: 'en', UK: 'en', US: 'en', ES: 'es', LA: 'es' };
+    function listedLang() {
         var me = catalogueVersions().filter(function (v) { return String(v.id) === String(selfId()); })[0];
-        if (me && me.l) return me.l;
-        var m = /^\s*(?:4K\s*-?\s*)?(FR|DE|EN|ES)\s*-/i.exec(p.title || '');
-        return m ? m[1].toLowerCase() : '';
+        var m = /^\s*(?:4K\s*-?\s*)?([A-Z]{2})\s*[-|:]/.exec((me && me.n) || p.title || '');
+        if (m && PREFIX[m[1]]) return { lang: PREFIX[m[1]], sure: true };
+        if (me && me.l) return { lang: me.l, sure: me.l !== 'en' };
+        return { lang: '', sure: false };
+    }
+
+    // "No French audio in this file, only Japanese" when every track names another language, else ''.
+    function lacksListed(tr) {
+        var listed = listedLang(), have = [];
+        if (!listed.sure || !tr.audio.length) return '';
+        for (var i = 0; i < tr.audio.length; i++) {
+            var c = code(tr.audio[i].lang);
+            if (!c || c === listed.lang) return '';
+            if (have.indexOf(c) < 0) have.push(c);
+        }
+        var name = function (c) { return Lang.LANG_NAMES[c] || langName(c); };
+        return 'No ' + name(listed.lang) + ' audio in this file' + (have.length === 1 ? ', only ' + name(have[0]) : '');
     }
 
     function selfId() { return p.type === 'movie' ? p.id : p.seriesId; }
@@ -275,7 +329,7 @@
         var o = options();
         var ai = Math.max(0, o.audio.findIndex(function (x) { return x.current; }));
         var si = Math.max(0, o.subs.findIndex(function (x) { return x.current; }));
-        menu = { o: o, col: 0, idx: [ai, si] };
+        menu = { o: o, col: 0, idx: [ai, si], lacks: lacksListed(Player.tracks()) };
         clearTimeout(osdTimer);
         showOsd(true);
         renderMenu();
@@ -307,7 +361,8 @@
                 }).join('') + '</div>';
         };
         m.innerHTML = col('Audio', menu.o.audio, 0) + col('Subtitles', menu.o.subs, 1) +
-            (menu.o.subs.length < 2 ? '<div class="pnone">This file has no subtitles</div>' : '');
+            (menu.lacks || menu.o.subs.length < 2 ? '<div class="pnone">' +
+                [menu.lacks, menu.o.subs.length < 2 ? 'This file has no subtitles the TV can show' : ''].filter(Boolean).map(UI.esc).join('. ') + '</div>' : '');
         m.classList.add('show');
         el.querySelector('.pbtn').classList.add('focus');
     }
@@ -317,16 +372,22 @@
         var x = list[menu.idx[menu.col]];
         if (!x || x.current) { closeMenu(); return; }
         if (x.kind === 'track') {
-            if (Player.selectAudio(x.index)) Store.set('audioPref', x.lang);
+            if (Player.selectAudio(x.index)) { Store.set('audioPref', x.lang); if (x.lang) remember('a', x.lang); }
         } else if (x.kind === 'version') {
             Store.set('audioPref', x.lang);
+            remember('a', x.lang, x.v.id);
             closeMenu();
             switchVersion(x);
             return;
         } else if (x.kind === 'off') {
-            Player.selectText(-1); subIndex = -1; Store.set('subPref', 'off');
+            Player.selectText(-1); subIndex = -1; Store.set('subPref', 'off'); remember('s', 'off');
         } else if (x.kind === 'text') {
-            if (Player.selectText(x.index)) { subIndex = x.index; Store.set('subPref', x.lang || 'off'); }
+            if (Player.selectText(x.index)) {
+                subIndex = x.index;
+                Store.set('subPref', x.lang || 'off');
+                // Tracks without a language are remembered by position, or the next episode loses them.
+                remember('s', x.lang || '#' + (list.indexOf(x) - 1));
+            }
         }
         // Re-read what the player now reports so the ticks are true.
         setTimeout(function () {
@@ -385,6 +446,7 @@
     window.Views.player = {
         mount: function (root, params) {
             menu = null;
+            told = false;
             el = document.createElement('div');
             el.className = 'player';
             el.innerHTML = '<div class="spinner"></div><div class="psubs"></div>' +
